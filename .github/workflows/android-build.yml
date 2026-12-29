@@ -1,0 +1,273 @@
+
+name: DentaScan Android APK Build
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-android-apk:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+
+    env:
+      FLUTTER_VERSION: "3.50.4"
+      RUST_VERSION: "1.101.0"
+      NDK_VERSION: "r28c"
+      NDK_DIR_VERSION: "28.2.13676358"
+
+    steps:
+      - name: 1. Checkout repository
+        uses: actions/checkout@v4
+
+      - name: 2. Free runner disk space
+        shell: bash
+        run: |
+          set -e
+          echo "=== Disk before cleanup ==="
+          df -h /
+
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+
+          sudo rm -rf "$SDK/ndk"
+          sudo rm -rf "$SDK/system-images"
+          sudo rm -rf "$SDK/emulator"
+          sudo rm -rf /opt/hostedtoolcache/Codeql
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /usr/share/swift
+          sudo rm -rf /opt/ghc /usr/local/.ghcup
+          sudo rm -rf /usr/local/share/boost
+          sudo rm -rf /opt/hostedtoolcache/PyPy
+          sudo rm -rf /opt/hostedtoolcache/go
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
+          sudo rm -rf "$HOME/.cache"
+
+          echo "=== Disk after cleanup ==="
+          df -h /
+
+      - name: 3. Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: 4. Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+
+      - name: 5. Setup Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: aarch64-linux-android,x86_64-linux-android
+          components: rustfmt
+
+      - name: 6. Extract source ZIP
+        shell: bash
+        run: |
+          set -e
+
+          ZIP="$GITHUB_WORKSPACE/DentaScan-source-8cfd5af.zip"
+          EXTRACT_DIR="$RUNNER_TEMP/dentascan-source"
+
+          test -s "$ZIP" || {
+            echo "ERROR: source ZIP not found: $ZIP"
+            exit 1
+          }
+
+          mkdir -p "$EXTRACT_DIR"
+          unzip -q "$ZIP" -d "$EXTRACT_DIR"
+
+          mapfile -t PUBSPEC_FILES < <(
+            find "$EXTRACT_DIR" -type f -path "*/app/pubspec.yaml"
+          )
+
+          if [ "${#PUBSPEC_FILES[@]}" -ne 1 ]; then
+            echo "ERROR: expected exactly one app/pubspec.yaml"
+            find "$EXTRACT_DIR" -name pubspec.yaml -print
+            exit 1
+          fi
+
+          APP_DIR="$(dirname "${PUBSPEC_FILES[0]}")"
+          PROJECT_ROOT="$(dirname "$APP_DIR")"
+
+          test -f "$PROJECT_ROOT/Cargo.toml"
+          test -f "$PROJECT_ROOT/scripts/build_android.sh"
+
+          echo "DENTASCAN_ROOT=$PROJECT_ROOT" >> "$GITHUB_ENV"
+
+          echo "=== Detected project ==="
+          echo "$PROJECT_ROOT"
+          echo "=== Project files ==="
+          ls -la "$PROJECT_ROOT"
+          echo "=== Disk ==="
+          df -h /
+
+      - name: 7. Configure Android SDK
+        shell: bash
+        run: |
+          set -e
+
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER=""
+
+          if [ -x "$SDK/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          elif [ -d "$SDK/cmdline-tools" ]; then
+            SDKMANAGER="$(find "$SDK/cmdline-tools" -type f -name sdkmanager -print -quit)"
+          fi
+
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager not found"
+            find "$SDK" -maxdepth 5 -type f -name sdkmanager -print || true
+            exit 1
+          fi
+
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
+
+          "$SDKMANAGER" --version
+          "$SDKMANAGER" "platform-tools"
+
+      - name: 8. Install pinned Android NDK
+        shell: bash
+        run: |
+          set -e
+
+          SDK="${ANDROID_HOME}"
+          URL="https://dl.google.com/android/repository/android-ndk-${NDK_VERSION}-linux.zip"
+
+          curl -fL "$URL" -o /tmp/ndk.zip
+          unzip -q /tmp/ndk.zip -d /tmp/
+
+          mkdir -p "$SDK/ndk"
+          mv "/tmp/android-ndk-${NDK_VERSION}" \
+            "$SDK/ndk/${NDK_DIR_VERSION}"
+
+          NDK="$SDK/ndk/${NDK_DIR_VERSION}"
+
+          test -f "$NDK/source.properties"
+
+          echo "DENTASCAN_NDK=$NDK" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
+
+          echo "NDK installed: $NDK"
+          df -h /
+
+      - name: 9. Install Flutter dependencies
+        run: flutter pub get
+        working-directory: ${{ env.DENTASCAN_ROOT }}/app
+
+      - name: 10. Build Rust Android libraries
+        shell: bash
+        run: |
+          set -e
+          
+          cd "$DENTASCAN_ROOT"
+
+          NDK_BIN="$DENTASCAN_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+
+          test -x "$NDK_BIN/aarch64-linux-android24-clang"
+          test -x "$NDK_BIN/x86_64-linux-android24-clang"
+
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android24-clang"
+          export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$NDK_BIN/x86_64-linux-android24-clang"
+
+          export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android24-clang"
+          export CC_x86_64_linux_android="$NDK_BIN/x86_64-linux-android24-clang"
+
+          bash scripts/build_android.sh
+
+          df -h /
+
+      - name: 11. Stage native libraries
+        shell: bash
+        run: |
+          set -e
+          cd "$DENTASCAN_ROOT"
+
+          mkdir -p app/android/app/src/main/jniLibs/arm64-v8a
+          mkdir -p app/android/app/src/main/jniLibs/x86_64
+
+          test -s target/aarch64-linux-android/release/libdentascan_core.so
+          test -s target/x86_64-linux-android/release/libdentascan_core.so
+
+          cp target/aarch64-linux-android/release/libdentascan_core.so \
+            app/android/app/src/main/jniLibs/arm64-v8a/
+
+          cp target/x86_64-linux-android/release/libdentascan_core.so \
+            app/android/app/src/main/jniLibs/x86_64/
+
+          ls -lh app/android/app/src/main/jniLibs/*/
+
+      - name: 12. Dart format check
+        run: dart format --output=none --set-exit-if-changed lib test
+        working-directory: ${{ runner.temp }}/dentascan-source/app
+
+      - name: 13. Flutter analyze
+        run: flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
+        working-directory: ${{ runner.temp }}/dentascan-source/app
+
+      - name: 14. Rust format check
+        run: cargo fmt --all -- --check
+        working-directory: ${{ runner.temp }}/dentascan-source
+
+      - name: 15. Rust tests
+        run: cargo test --release -p dentascan-core
+        working-directory: ${{ runner.temp }}/dentascan-source
+
+      - name: 16. Flutter tests
+        run: flutter test --no-pub
+        working-directory: ${{ runner.temp }}/dentascan-source/app
+
+      - name: 17. Disk report before APK build
+        run: df -h /
+
+      - name: 18. Build Android APK
+        shell: bash
+        run: |
+          set -e
+          cd "$DENTASCAN_ROOT/app"
+
+          flutter build apk --debug \
+            --target-platform android-arm64,android-x64
+
+          ls -lh build/app/outputs/flutter-apk/
+          df -h /
+
+      - name: 19. Verify APK
+        shell: bash
+        run: |
+          set -e
+
+          APK="$DENTASCAN_ROOT/app/build/app/outputs/flutter-apk/app-debug.apk"
+
+          test -s "$APK"
+          unzip -t "$APK" > /dev/null
+
+          SIZE=$(stat -c%s "$APK")
+          echo "APK size: $SIZE bytes"
+
+          test "$SIZE" -gt 1000000
+
+          unzip -l "$APK" | grep -q \
+            "lib/arm64-v8a/libdentascan_core.so"
+
+          unzip -l "$APK" | grep -q \
+            "lib/x86_64/libdentascan_core.so"
+
+          echo "APK verified: ARM64 and x86_64 native libraries present."
+
+      - name: 20. Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dentascan-debug-apk
+          path: ${{ runner.temp }}/dentascan-source/app/build/app/outputs/flutter-apk/app-debug.apk
+          if-no-files-found: error

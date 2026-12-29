@@ -1,4 +1,4 @@
-
+```yaml
 name: DentaScan Android APK Build
 
 on:
@@ -72,11 +72,13 @@ jobs:
         run: |
           set -e
 
-          ZIP="$GITHUB_WORKSPACE/DentaScan-source-8cfd5af.zip"
+          ZIP="$GITHUB_WORKSPACE/DentaScan-source-73c87d1.zip"
           EXTRACT_DIR="$RUNNER_TEMP/dentascan-source"
 
           test -s "$ZIP" || {
             echo "ERROR: source ZIP not found: $ZIP"
+            echo "Files in repository root:"
+            ls -lah "$GITHUB_WORKSPACE"
             exit 1
           }
 
@@ -169,7 +171,7 @@ jobs:
         shell: bash
         run: |
           set -e
-          
+
           cd "$DENTASCAN_ROOT"
 
           NDK_BIN="$DENTASCAN_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
@@ -209,23 +211,23 @@ jobs:
 
       - name: 12. Dart format check
         run: dart format --output=none --set-exit-if-changed lib test
-        working-directory: ${{ runner.temp }}/dentascan-source/app
+        working-directory: ${{ env.DENTASCAN_ROOT }}/app
 
       - name: 13. Flutter analyze
         run: flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
-        working-directory: ${{ runner.temp }}/dentascan-source/app
+        working-directory: ${{ env.DENTASCAN_ROOT }}/app
 
       - name: 14. Rust format check
         run: cargo fmt --all -- --check
-        working-directory: ${{ runner.temp }}/dentascan-source
+        working-directory: ${{ env.DENTASCAN_ROOT }}
 
       - name: 15. Rust tests
         run: cargo test --release -p dentascan-core
-        working-directory: ${{ runner.temp }}/dentascan-source
+        working-directory: ${{ env.DENTASCAN_ROOT }}
 
       - name: 16. Flutter tests
         run: flutter test --no-pub
-        working-directory: ${{ runner.temp }}/dentascan-source/app
+        working-directory: ${{ env.DENTASCAN_ROOT }}/app
 
       - name: 17. Disk report before APK build
         run: df -h /
@@ -271,3 +273,5 @@ jobs:
           name: dentascan-debug-apk
           path: ${{ runner.temp }}/dentascan-source/app/build/app/outputs/flutter-apk/app-debug.apk
           if-no-files-found: error
+          retention-days: 1
+```
